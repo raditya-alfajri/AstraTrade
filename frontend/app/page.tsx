@@ -49,20 +49,37 @@ function formatTimestamp(isoString: string): string {
   });
 }
 
-async function requestMarketCandles(
-  signal?: AbortSignal
-): Promise<MarketCandlesResponse> {
+const REQUEST_TIMEOUT_MS = 10000;
+
+async function requestMarketCandles(): Promise<MarketCandlesResponse> {
   const url = `${API_BASE_URL}/api/v1/market/candles?symbol=${encodeURIComponent(
     DEFAULT_SYMBOL
   )}&limit=${DEFAULT_LIMIT}`;
 
-  const response = await fetch(url, { signal });
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
 
-  if (!response.ok) {
-    throw new Error(`Request failed with status ${response.status}`);
+  try {
+    const response = await fetch(url, {
+      cache: "no-store",
+      signal: controller.signal,
+    });
+
+    if (!response.ok) {
+      throw new Error(`Request failed with status ${response.status}`);
+    }
+
+    return await response.json();
+  } catch (err) {
+    if (err instanceof DOMException && err.name === "AbortError") {
+      throw new Error(
+        `Request timed out after ${REQUEST_TIMEOUT_MS / 1000}s. Ensure the backend is running at ${API_BASE_URL}.`
+      );
+    }
+    throw err;
+  } finally {
+    clearTimeout(timeoutId);
   }
-
-  return response.json();
 }
 
 export default function Home() {
@@ -91,17 +108,16 @@ export default function Home() {
   }, []);
 
   useEffect(() => {
-    const controller = new AbortController();
+    let isActive = true;
 
-    requestMarketCandles(controller.signal)
+    requestMarketCandles()
       .then((payload) => {
+        if (!isActive) return;
         setMarketData(payload);
         setError(null);
       })
       .catch((err) => {
-        if (err instanceof DOMException && err.name === "AbortError") {
-          return;
-        }
+        if (!isActive) return;
         const message =
           err instanceof Error
             ? err.message
@@ -109,12 +125,14 @@ export default function Home() {
         setError(message);
       })
       .finally(() => {
-        if (!controller.signal.aborted) {
+        if (isActive) {
           setIsLoading(false);
         }
       });
 
-    return () => controller.abort();
+    return () => {
+      isActive = false;
+    };
   }, []);
 
   const candles = marketData?.data ?? [];
